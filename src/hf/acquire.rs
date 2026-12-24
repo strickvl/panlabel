@@ -670,12 +670,14 @@ fn extract_zip_archive(
             });
         }
         let Some(enclosed_name) = entry.enclosed_name().map(|path| path.to_path_buf()) else {
+            let entry_name = entry
+                .name()
+                .unwrap_or_else(|_| String::from_utf8_lossy(entry.name_raw()));
             return Err(PanlabelError::HfZipLayoutInvalid {
                 repo_id: repo_ref.repo_id.clone(),
                 message: format!(
                     "zip '{}' contains an unsafe path (possible traversal entry '{}')",
-                    remote_zip_path,
-                    entry.name()
+                    remote_zip_path, entry_name
                 ),
             });
         };
@@ -1294,5 +1296,82 @@ mod tests {
             infer_split_from_extracted_path(root, &root.join("validation")).as_deref(),
             Some("validation")
         );
+    }
+
+    #[test]
+    fn extract_zip_archive_extracts_nested_entries() {
+        use std::io::Write;
+        use zip::write::SimpleFileOptions;
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let zip_path = temp.path().join("dataset.zip");
+        let extract_root = temp.path().join("out");
+        fs::create_dir_all(&extract_root).expect("extract_root");
+
+        {
+            let file = fs::File::create(&zip_path).expect("create zip");
+            let mut writer = zip::ZipWriter::new(file);
+            writer
+                .add_directory("train/labels/", SimpleFileOptions::default())
+                .expect("add dir");
+            writer
+                .start_file("train/labels/img1.txt", SimpleFileOptions::default())
+                .expect("start file");
+            writer
+                .write_all(b"0 0.5 0.5 0.2 0.2\n")
+                .expect("write file");
+            writer.finish().expect("finish zip");
+        }
+
+        let repo_ref = HfRepoRef {
+            repo_id: "org/dataset".to_string(),
+            revision: None,
+            config: None,
+            split: Some("train".to_string()),
+        };
+
+        extract_zip_archive(&repo_ref, "data/train.zip", &zip_path, &extract_root)
+            .expect("extract zip");
+        let extracted =
+            fs::read_to_string(extract_root.join("train/labels/img1.txt")).expect("read file");
+        assert_eq!(extracted, "0 0.5 0.5 0.2 0.2\n");
+    }
+
+    #[test]
+    fn extract_zip_archive_rejects_traversal_entry() {
+        use std::io::Write;
+        use zip::write::SimpleFileOptions;
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let zip_path = temp.path().join("traversal.zip");
+        let extract_root = temp.path().join("out");
+        fs::create_dir_all(&extract_root).expect("extract_root");
+
+        {
+            let file = fs::File::create(&zip_path).expect("create zip");
+            let mut writer = zip::ZipWriter::new(file);
+            writer
+                .start_file("../escape.txt", SimpleFileOptions::default())
+                .expect("start file");
+            writer.write_all(b"nope").expect("write file");
+            writer.finish().expect("finish zip");
+        }
+
+        let repo_ref = HfRepoRef {
+            repo_id: "org/dataset".to_string(),
+            revision: None,
+            config: None,
+            split: None,
+        };
+
+        let err = extract_zip_archive(&repo_ref, "data/traversal.zip", &zip_path, &extract_root)
+            .expect_err("traversal should fail");
+        match err {
+            PanlabelError::HfZipLayoutInvalid { message, .. } => {
+                assert!(message.contains("possible traversal entry '../escape.txt'"));
+            }
+            other => panic!("unexpected error: {other:?}"),
+        }
+        assert!(!temp.path().join("escape.txt").exists());
     }
 }

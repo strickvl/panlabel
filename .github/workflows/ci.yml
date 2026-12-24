@@ -40,6 +40,26 @@ jobs:
       - name: Run tests
         run: cargo test --all
 
+  features:
+    name: Check with all features
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache cargo registry
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run clippy (all features)
+        run: cargo clippy --all-targets --all-features -- -D warnings
+
+      - name: Run tests (all features)
+        run: cargo test --all --all-features
+
   # Optional: Run benchmarks in smoke-test mode (no timing assertions)
   bench-smoke:
     name: Bench smoke test

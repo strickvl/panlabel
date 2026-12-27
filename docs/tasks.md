@@ -80,7 +80,7 @@ Examples:
 - YOLO rows with 7+ tokens (segmentation, pose, or OBB data) are rejected with a clear error. 6-token rows are accepted as detection + confidence.
 - COCO segmentation payloads are accepted during read but not converted into IR (bbox-only).
 - Label Studio result types other than `rectanglelabels` are rejected in the current detection-only adapter.
-- Label Studio `rotation` does not add OBB support: geometry is flattened to axis-aligned envelopes (angle retained as metadata).
+- Label Studio `value.rotation` does not add OBB support: geometry is flattened to axis-aligned envelopes (angle retained in IR as `ls_rotation_deg` only, not written back as rotated geometry).
 - Labelbox polygons are flattened to bbox envelopes; points, masks, lines, and other non-detection object kinds are skipped with warnings while preserving the image row.
 - Scale AI polygons and rotated boxes with vertices are flattened to bbox envelopes; lines, points, cuboids, ellipses, and other unsupported geometry are rejected clearly.
 - Unity Perception imports `BoundingBox2D` values and skips segmentation/keypoint/other non-bbox annotation blocks with warnings while preserving captures/images.
@@ -95,7 +95,7 @@ format accepts and rejects:
 |---|---|---|
 | `coco` | bbox annotations (`annotations[].bbox`) | `segmentation` is accepted on read but ignored (not converted to IR); on write, emitted as `[]` |
 | `cvat` | `<box>` annotation elements only | `<polygon>`, `<points>`, `<polyline>`, and other annotation elements are hard parse errors |
-| `label-studio` | `rectanglelabels` results only | Other result types are rejected; `rotation` is flattened to an axis-aligned envelope (angle kept as `ls_rotation_deg` attribute) |
+| `label-studio` | `rectanglelabels` results only | Other result types are rejected; `value.rotation` is flattened to an axis-aligned envelope (angle kept in IR as `ls_rotation_deg` only, dropped on Label Studio write) |
 | `labelbox` | `bounding_box` / `bbox` objects, plus `polygon` objects flattened to bbox envelopes | Points, masks, lines, and classification-style objects are skipped with warnings; image rows remain in the dataset |
 | `scale-ai` | `type: "box"` objects, plus `polygon`/rotated-box `vertices` flattened to bbox envelopes | Unsupported geometry types are rejected so users see exactly which shape cannot enter the bbox-only IR |
 | `unity-perception` | SOLO `BoundingBox2DAnnotation` / `BoundingBox2D` values with `x,y,width,height` or `origin` + `dimension` | Non-bbox annotation blocks are skipped with warnings; writer emits bbox-only directory output and rejects ambiguous `.json` file output |

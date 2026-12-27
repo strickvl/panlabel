@@ -98,95 +98,102 @@ proptest! {
     }
 
     #[test]
-    fn label_studio_rotation_is_envelope_lossy(
-        dataset in proptest_helpers::arb_dataset_annotated(5, 5, 20),
-        rotations in proptest::collection::vec(-89i16..=89i16, 1..=20)
+    fn label_studio_rotation_is_envelope_lossy_and_write_is_idempotent(
+        dataset in proptest_helpers::arb_dataset_with_confidence(5, 5, 20),
+        rotations in proptest::collection::vec(-180i16..=180i16, 1..=20)
     ) {
-        let mut rotated = dataset.clone();
+        let base_json = to_label_studio_string(&dataset).expect("serialize base label-studio");
+        let base_parsed = from_label_studio_str(&base_json).expect("parse base label-studio");
 
-        for (idx, ann) in rotated.annotations.iter_mut().enumerate() {
-            let mut degrees = rotations[idx % rotations.len()] as f64;
-            if degrees.abs() < 1.0 {
-                degrees = 17.0;
+        let mut tasks: serde_json::Value =
+            serde_json::from_str(&base_json).expect("parse base json value");
+
+        let mut expected_rotations = Vec::new();
+        let mut rot_idx = 0usize;
+        for task in tasks.as_array_mut().expect("tasks array") {
+            for section in ["annotations", "predictions"] {
+                let Some(sets) = task.get_mut(section).and_then(|v| v.as_array_mut()) else {
+                    continue;
+                };
+                for set in sets {
+                    let Some(results) = set.get_mut("result").and_then(|v| v.as_array_mut()) else {
+                        continue;
+                    };
+                    for result in results {
+                        let mut degrees = rotations[rot_idx % rotations.len()] as f64;
+                        if degrees.abs() < 1.0 {
+                            degrees = 17.0;
+                        }
+                        rot_idx += 1;
+                        result["value"]["rotation"] = serde_json::json!(degrees);
+                        expected_rotations.push(degrees);
+                    }
+                }
             }
-            ann.attributes
-                .insert("ls_rotation_deg".to_string(), format!("{degrees:.3}"));
         }
 
-        let mut expected = rotated.clone();
-        for ann in &mut expected.annotations {
-            let rotation = ann
-                .attributes
-                .get("ls_rotation_deg")
-                .and_then(|value| value.parse::<f64>().ok())
-                .unwrap_or(0.0);
+        let mut expected = base_parsed.clone();
+        for (ann, &rotation) in expected.annotations.iter_mut().zip(&expected_rotations) {
             ann.bbox = rotated_envelope_bbox_for_test(ann.bbox, rotation);
         }
 
-        let restored = from_label_studio_str(&to_label_studio_string(&rotated).expect("serialize"))
-            .expect("parse");
+        let rotated_json = serde_json::to_string(&tasks).expect("serialize rotated json");
+        let restored = from_label_studio_str(&rotated_json).expect("parse rotated label-studio");
 
         let sem_res = proptest_helpers::assert_annotations_equivalent(&expected, &restored, 1e-3);
         prop_assert!(sem_res.is_ok(), "{}", sem_res.unwrap_err());
 
-        let mut expected_rotations: Vec<f64> = rotated
-            .annotations
-            .iter()
-            .filter_map(|ann| ann.attributes.get("ls_rotation_deg"))
-            .filter_map(|value| value.parse::<f64>().ok())
-            .collect();
-        let mut restored_rotations: Vec<f64> = restored
+        let restored_rotations: Vec<f64> = restored
             .annotations
             .iter()
             .filter_map(|ann| ann.attributes.get("ls_rotation_deg"))
             .filter_map(|value| value.parse::<f64>().ok())
             .collect();
 
-        expected_rotations.sort_by(|a, b| a.total_cmp(b));
-        restored_rotations.sort_by(|a, b| a.total_cmp(b));
         prop_assert_eq!(expected_rotations.len(), restored_rotations.len());
         for (left, right) in expected_rotations.iter().zip(restored_rotations.iter()) {
             prop_assert!((left - right).abs() < 1e-6);
         }
+
+        // Writing the flattened IR back to Label Studio must emit axis-aligned boxes
+        // so a second read does not double-rotate them.
+        let rewritten_json = to_label_studio_string(&restored).expect("rewrite flattened dataset");
+        let second_pass =
+            from_label_studio_str(&rewritten_json).expect("parse rewritten flattened dataset");
+        let idem_res = proptest_helpers::assert_annotations_equivalent(
+            &restored,
+            &second_pass,
+            proptest_helpers::EPS_LABEL_STUDIO,
+        );
+        prop_assert!(idem_res.is_ok(), "{}", idem_res.unwrap_err());
+        prop_assert!(second_pass
+            .annotations
+            .iter()
+            .all(|ann| !ann.attributes.contains_key("ls_rotation_deg")));
     }
 }
 
+/// Independent analytical oracle: computes the rotated midpoint and closed-form
+/// half-extents of a rectangle rotated clockwise around its top-left corner.
 fn rotated_envelope_bbox_for_test(
     bbox: panlabel::ir::BBoxXYXY<panlabel::ir::Pixel>,
     rotation_deg: f64,
 ) -> panlabel::ir::BBoxXYXY<panlabel::ir::Pixel> {
-    let xmin = bbox.xmin();
-    let ymin = bbox.ymin();
-    let xmax = bbox.xmax();
-    let ymax = bbox.ymax();
+    let ax = bbox.xmin();
+    let ay = bbox.ymin();
+    let bw = bbox.xmax() - ax;
+    let bh = bbox.ymax() - ay;
 
     let theta = rotation_deg.to_radians();
     let cos_t = theta.cos();
     let sin_t = theta.sin();
 
-    let cx = (xmin + xmax) / 2.0;
-    let cy = (ymin + ymax) / 2.0;
+    let cx = ax + 0.5 * (bw * cos_t - bh * sin_t);
+    let cy = ay + 0.5 * (bw * sin_t + bh * cos_t);
+    let half_w = 0.5 * ((bw * cos_t).abs() + (bh * sin_t).abs());
+    let half_h = 0.5 * ((bw * sin_t).abs() + (bh * cos_t).abs());
 
-    let corners = [(xmin, ymin), (xmax, ymin), (xmax, ymax), (xmin, ymax)];
-
-    let mut min_x = f64::INFINITY;
-    let mut min_y = f64::INFINITY;
-    let mut max_x = f64::NEG_INFINITY;
-    let mut max_y = f64::NEG_INFINITY;
-
-    for (x, y) in corners {
-        let dx = x - cx;
-        let dy = y - cy;
-        let rx = cx + (dx * cos_t) - (dy * sin_t);
-        let ry = cy + (dx * sin_t) + (dy * cos_t);
-
-        min_x = min_x.min(rx);
-        min_y = min_y.min(ry);
-        max_x = max_x.max(rx);
-        max_y = max_y.max(ry);
-    }
-
-    panlabel::ir::BBoxXYXY::from_xyxy(min_x, min_y, max_x, max_y)
+    panlabel::ir::BBoxXYXY::from_xyxy(cx - half_w, cy - half_h, cx + half_w, cy + half_h)
 }
 
 fn semantics_with_confidence(

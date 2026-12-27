@@ -58,8 +58,6 @@ struct LsResult {
     #[serde(default)]
     original_height: Option<u32>,
     #[serde(default)]
-    rotation: Option<f64>,
-    #[serde(default)]
     from_name: Option<String>,
     #[serde(default)]
     to_name: Option<String>,
@@ -73,6 +71,8 @@ struct LsRectangleValue {
     y: f64,
     width: f64,
     height: f64,
+    #[serde(default)]
+    rotation: Option<f64>,
     #[serde(default)]
     rectanglelabels: Vec<String>,
 }
@@ -108,8 +108,6 @@ struct LsResultOut {
     original_height: u32,
     from_name: String,
     to_name: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    rotation: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     score: Option<f64>,
 }
@@ -559,7 +557,7 @@ fn parse_result(
         to_names.insert(to_name.clone());
     }
 
-    let rotation = result.rotation.unwrap_or(0.0);
+    let rotation = value.rotation.unwrap_or(0.0);
     let bbox = percent_bbox_to_pixel(
         value.x,
         value.y,
@@ -711,11 +709,6 @@ fn ir_to_ls(dataset: &Dataset, path: &Path) -> Result<Vec<LsTaskOut>, PanlabelEr
                 })?
                 .clone();
 
-            let rotation = annotation
-                .attributes
-                .get("ls_rotation_deg")
-                .and_then(|value| value.parse::<f64>().ok());
-
             let (x, y, width, height) =
                 pixel_bbox_to_percent(&annotation.bbox, image.width, image.height).ok_or_else(
                     || {
@@ -743,7 +736,6 @@ fn ir_to_ls(dataset: &Dataset, path: &Path) -> Result<Vec<LsTaskOut>, PanlabelEr
                 original_height: image.height,
                 from_name: from_name.clone(),
                 to_name: to_name.clone(),
-                rotation,
                 score: annotation.confidence,
             };
 
@@ -819,42 +811,49 @@ fn percent_bbox_to_pixel(
 
     let xmin = (x / 100.0) * w;
     let ymin = (y / 100.0) * h;
-    let xmax = ((x + width) / 100.0) * w;
-    let ymax = ((y + height) / 100.0) * h;
 
-    if rotation_deg == 0.0 {
+    if rotation_deg == 0.0 || width <= 0.0 || height <= 0.0 {
+        let xmax = ((x + width) / 100.0) * w;
+        let ymax = ((y + height) / 100.0) * h;
         return BBoxXYXY::from_xyxy(xmin, ymin, xmax, ymax);
     }
 
-    rotated_envelope_bbox(xmin, ymin, xmax, ymax, rotation_deg)
+    let box_w = (width / 100.0) * w;
+    let box_h = (height / 100.0) * h;
+    rotated_envelope_bbox(xmin, ymin, box_w, box_h, rotation_deg)
 }
 
+/// Compute the axis-aligned pixel envelope of a Label Studio rectangle rotated
+/// clockwise by `rotation_deg` around its top-left corner `(anchor_x, anchor_y)`.
 fn rotated_envelope_bbox(
-    xmin: f64,
-    ymin: f64,
-    xmax: f64,
-    ymax: f64,
+    anchor_x: f64,
+    anchor_y: f64,
+    box_w: f64,
+    box_h: f64,
     rotation_deg: f64,
 ) -> BBoxXYXY<Pixel> {
-    let theta = rotation_deg * (PI / 180.0);
-    let cos_t = theta.cos();
-    let sin_t = theta.sin();
+    let normalized_deg = rotation_deg.rem_euclid(360.0);
+    let (cos_t, sin_t) = match normalized_deg {
+        0.0 => (1.0, 0.0),
+        90.0 => (0.0, 1.0),
+        180.0 => (-1.0, 0.0),
+        270.0 => (0.0, -1.0),
+        d => {
+            let theta = d * (PI / 180.0);
+            (theta.cos(), theta.sin())
+        }
+    };
 
-    let cx = (xmin + xmax) / 2.0;
-    let cy = (ymin + ymax) / 2.0;
-
-    let corners = [(xmin, ymin), (xmax, ymin), (xmax, ymax), (xmin, ymax)];
+    let offsets = [(0.0, 0.0), (box_w, 0.0), (box_w, box_h), (0.0, box_h)];
 
     let mut min_x = f64::INFINITY;
     let mut min_y = f64::INFINITY;
     let mut max_x = f64::NEG_INFINITY;
     let mut max_y = f64::NEG_INFINITY;
 
-    for (x, y) in corners {
-        let dx = x - cx;
-        let dy = y - cy;
-        let rx = cx + (dx * cos_t) - (dy * sin_t);
-        let ry = cy + (dx * sin_t) + (dy * cos_t);
+    for (dx, dy) in offsets {
+        let rx = anchor_x + (dx * cos_t) - (dy * sin_t);
+        let ry = anchor_y + (dx * sin_t) + (dy * cos_t);
 
         min_x = min_x.min(rx);
         min_y = min_y.min(ry);
@@ -998,7 +997,7 @@ mod tests {
     }
 
     #[test]
-    fn parse_rotation_sets_attribute() {
+    fn parse_rotation_sets_attribute_and_top_left_envelope() {
         let json = r#"[
   {
     "data": {"image": "img_rot.jpg"},
@@ -1007,16 +1006,17 @@ mod tests {
         "result": [
           {
             "type": "rectanglelabels",
+            "original_width": 200,
+            "original_height": 100,
+            "image_rotation": 0,
             "value": {
-              "x": 10.0,
-              "y": 20.0,
-              "width": 30.0,
-              "height": 40.0,
+              "x": 50.0,
+              "y": 50.0,
+              "width": 20.0,
+              "height": 10.0,
+              "rotation": 90.0,
               "rectanglelabels": ["box"]
-            },
-            "rotation": 35.0,
-            "original_width": 100,
-            "original_height": 200
+            }
           }
         ]
       }
@@ -1028,8 +1028,150 @@ mod tests {
         let ann = &dataset.annotations[0];
         assert_eq!(
             ann.attributes.get("ls_rotation_deg"),
-            Some(&"35".to_string())
+            Some(&"90".to_string())
         );
+        assert!((ann.bbox.xmin() - 90.0).abs() < 1e-9);
+        assert!((ann.bbox.ymin() - 50.0).abs() < 1e-9);
+        assert!((ann.bbox.xmax() - 100.0).abs() < 1e-9);
+        assert!((ann.bbox.ymax() - 90.0).abs() < 1e-9);
+
+        // Writing back emits an axis-aligned box without rotation so a second read
+        // does not rotate the flattened envelope again.
+        let written = to_label_studio_string(&dataset).expect("write label-studio");
+        assert!(!written.contains("\"rotation\""));
+        let reread = from_label_studio_str(&written).expect("re-read written label-studio");
+        let reread_ann = &reread.annotations[0];
+        assert!(!reread_ann.attributes.contains_key("ls_rotation_deg"));
+        assert!((reread_ann.bbox.xmin() - 90.0).abs() < 1e-9);
+        assert!((reread_ann.bbox.ymin() - 50.0).abs() < 1e-9);
+        assert!((reread_ann.bbox.xmax() - 100.0).abs() < 1e-9);
+        assert!((reread_ann.bbox.ymax() - 90.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn parse_rotation_handles_negative_obtuse_zero_and_ignores_outer_rotation() {
+        let make_json = |value_rotation: Option<f64>, outer_rotation: Option<f64>| {
+            let value_rot_field = value_rotation
+                .map(|r| format!(r#","rotation":{r}"#))
+                .unwrap_or_default();
+            let outer_rot_field = outer_rotation
+                .map(|r| format!(r#","rotation":{r}"#))
+                .unwrap_or_default();
+            format!(
+                r#"[{{"data":{{"image":"img.jpg"}},"annotations":[{{"result":[{{"type":"rectanglelabels","original_width":200,"original_height":100{outer_rot_field},"value":{{"x":50,"y":50,"width":20,"height":10{value_rot_field},"rectanglelabels":["box"]}}}}]}}]}}]"#
+            )
+        };
+
+        // -90 deg CW (90 deg CCW) around top-left (100, 50) for 40x10 box -> [100, 10, 110, 50]
+        let ds_neg90 = from_label_studio_str(&make_json(Some(-90.0), None)).expect("parse -90");
+        let b = ds_neg90.annotations[0].bbox;
+        assert!((b.xmin() - 100.0).abs() < 1e-9);
+        assert!((b.ymin() - 10.0).abs() < 1e-9);
+        assert!((b.xmax() - 110.0).abs() < 1e-9);
+        assert!((b.ymax() - 50.0).abs() < 1e-9);
+        assert_eq!(
+            ds_neg90.annotations[0].attributes.get("ls_rotation_deg"),
+            Some(&"-90".to_string())
+        );
+
+        // 180 deg CW around top-left (100, 50) for 40x10 box -> [60, 40, 100, 50]
+        let ds_180 = from_label_studio_str(&make_json(Some(180.0), None)).expect("parse 180");
+        let b = ds_180.annotations[0].bbox;
+        assert!((b.xmin() - 60.0).abs() < 1e-9);
+        assert!((b.ymin() - 40.0).abs() < 1e-9);
+        assert!((b.xmax() - 100.0).abs() < 1e-9);
+        assert!((b.ymax() - 50.0).abs() < 1e-9);
+
+        // Explicit 0.0 inside value does not mark ls_rotation_deg
+        let ds_zero = from_label_studio_str(&make_json(Some(0.0), None)).expect("parse 0");
+        let b = ds_zero.annotations[0].bbox;
+        assert!((b.xmin() - 100.0).abs() < 1e-9);
+        assert!((b.ymin() - 50.0).abs() < 1e-9);
+        assert!((b.xmax() - 140.0).abs() < 1e-9);
+        assert!((b.ymax() - 60.0).abs() < 1e-9);
+        assert!(!ds_zero.annotations[0]
+            .attributes
+            .contains_key("ls_rotation_deg"));
+
+        // Non-standard outer result.rotation is ignored
+        let ds_outer = from_label_studio_str(&make_json(None, Some(90.0))).expect("parse outer");
+        let b = ds_outer.annotations[0].bbox;
+        assert!((b.xmin() - 100.0).abs() < 1e-9);
+        assert!((b.ymin() - 50.0).abs() < 1e-9);
+        assert!((b.xmax() - 140.0).abs() < 1e-9);
+        assert!((b.ymax() - 60.0).abs() < 1e-9);
+        assert!(!ds_outer.annotations[0]
+            .attributes
+            .contains_key("ls_rotation_deg"));
+
+        // Oblique angle (30 deg CW) on non-square 200x100 image verifies pixel-space rotation:
+        // box (100, 50) with pixel size 40x10 -> envelope [95, 50, 100 + 20*sqrt(3), 70 + 5*sqrt(3)]
+        let ds_30 = from_label_studio_str(&make_json(Some(30.0), None)).expect("parse 30");
+        let b = ds_30.annotations[0].bbox;
+        let sqrt3 = 3.0_f64.sqrt();
+        assert!((b.xmin() - 95.0).abs() < 1e-9);
+        assert!((b.ymin() - 50.0).abs() < 1e-9);
+        assert!((b.xmax() - (100.0 + 20.0 * sqrt3)).abs() < 1e-9);
+        assert!((b.ymax() - (70.0 + 5.0 * sqrt3)).abs() < 1e-9);
+
+        // Large multiple of 360 preserves exact geometry via modulo-360 reduction
+        let ds_huge = from_label_studio_str(&make_json(Some(360_000_000_000_000_000.0), None))
+            .expect("parse large 360 multiple");
+        let b = ds_huge.annotations[0].bbox;
+        assert_eq!(b.xmin(), 100.0);
+        assert_eq!(b.ymin(), 50.0);
+        assert_eq!(b.xmax(), 140.0);
+        assert_eq!(b.ymax(), 60.0);
+    }
+
+    #[test]
+    fn parse_rotation_quarter_turns_flush_with_edges_stay_non_negative() {
+        // 270 deg CW at (0, 50) with 40x10 px -> exact [0, 10, 10, 50]
+        let json_270 = r#"[{"data":{"image":"img.jpg"},"annotations":[{"result":[{"type":"rectanglelabels","original_width":200,"original_height":100,"value":{"x":0,"y":50,"width":20,"height":10,"rotation":270,"rectanglelabels":["box"]}}]}]}]"#;
+        let b270 = from_label_studio_str(json_270)
+            .expect("parse 270")
+            .annotations[0]
+            .bbox;
+        assert_eq!(b270.xmin(), 0.0);
+        assert_eq!(b270.ymin(), 10.0);
+        assert_eq!(b270.xmax(), 10.0);
+        assert_eq!(b270.ymax(), 50.0);
+
+        // 180 deg CW at (40, 50) with 40x10 px -> exact [0, 40, 40, 50]
+        let json_180 = r#"[{"data":{"image":"img.jpg"},"annotations":[{"result":[{"type":"rectanglelabels","original_width":200,"original_height":100,"value":{"x":20,"y":50,"width":20,"height":10,"rotation":180,"rectanglelabels":["box"]}}]}]}]"#;
+        let b180 = from_label_studio_str(json_180)
+            .expect("parse 180")
+            .annotations[0]
+            .bbox;
+        assert_eq!(b180.xmin(), 0.0);
+        assert_eq!(b180.ymin(), 40.0);
+        assert_eq!(b180.xmax(), 40.0);
+        assert_eq!(b180.ymax(), 50.0);
+
+        // 360 deg CW at (100, 0) with 40x10 px -> exact [100, 0, 140, 10]
+        let json_360 = r#"[{"data":{"image":"img.jpg"},"annotations":[{"result":[{"type":"rectanglelabels","original_width":200,"original_height":100,"value":{"x":50,"y":0,"width":20,"height":10,"rotation":360,"rectanglelabels":["box"]}}]}]}]"#;
+        let b360 = from_label_studio_str(json_360)
+            .expect("parse 360")
+            .annotations[0]
+            .bbox;
+        assert_eq!(b360.xmin(), 100.0);
+        assert_eq!(b360.ymin(), 0.0);
+        assert_eq!(b360.xmax(), 140.0);
+        assert_eq!(b360.ymax(), 10.0);
+    }
+
+    #[test]
+    fn parse_rotation_does_not_mask_non_positive_dimensions() {
+        let neg_json = r#"[{"data":{"image":"img.jpg"},"annotations":[{"result":[{"type":"rectanglelabels","original_width":200,"original_height":100,"value":{"x":50,"y":50,"width":-20,"height":10,"rotation":45,"rectanglelabels":["box"]}}]}]}]"#;
+        let neg_ds = from_label_studio_str(neg_json).expect("parse negative width");
+        let neg_box = neg_ds.annotations[0].bbox;
+        assert!(!neg_box.is_ordered());
+        assert!(neg_box.area() < 0.0);
+
+        let zero_json = r#"[{"data":{"image":"img.jpg"},"annotations":[{"result":[{"type":"rectanglelabels","original_width":200,"original_height":100,"value":{"x":50,"y":50,"width":0,"height":10,"rotation":45,"rectanglelabels":["box"]}}]}]}]"#;
+        let zero_ds = from_label_studio_str(zero_json).expect("parse zero width");
+        let zero_box = zero_ds.annotations[0].bbox;
+        assert_eq!(zero_box.area(), 0.0);
     }
 
     #[test]

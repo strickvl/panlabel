@@ -89,7 +89,7 @@ Reader behavior:
 - enforces `type == "rectanglelabels"` and exactly one label per result
 - requires `original_width`/`original_height` on each result; if a task has zero results, falls back to `data.width`/`data.height`
 - requires consistent `from_name`/`to_name` values within a task; when present, stores them in `Image.attributes["ls_from_name"]` and `Image.attributes["ls_to_name"]`
-- stores non-zero rotation as `Annotation.attributes["ls_rotation_deg"]` and uses an axis-aligned envelope bbox in IR
+- reads `value.rotation` (clockwise degrees around the box's top-left corner), stores non-zero angles as `Annotation.attributes["ls_rotation_deg"]`, and computes the axis-aligned pixel envelope bbox in IR
 
 Deterministic policy:
 - reader image IDs: by derived basename (lexicographic)
@@ -104,11 +104,12 @@ Writer behavior:
   - `confidence == Some(_)` -> `predictions` + `score`
   - this means any IR annotation with confidence is written under `predictions`
 - uses `ls_from_name` / `ls_to_name` image attributes if present, else defaults to `label` / `image`
+- writes axis-aligned boxes (omits `value.rotation` so flattened envelopes are not rotated a second time on round-trip)
 - requires unique image basenames (derived from `data.image`) to avoid ambiguous `Image.file_name` mapping
 
 Limitations:
 - currently only rectanglelabels bbox annotations are supported
-- rotation is flattened to axis-aligned geometry (angle retained as `ls_rotation_deg` only)
+- `value.rotation` is flattened to axis-aligned geometry on read (angle retained in IR as `ls_rotation_deg` for inspection/reporting, not written back as rotated geometry)
 - Label Studio-specific metadata outside this mapping is not preserved
 
 ## Labelbox JSON/NDJSON (`labelbox` / `labelbox-json` / `labelbox-ndjson`)

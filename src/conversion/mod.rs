@@ -572,24 +572,7 @@ fn analyze_to_label_studio(dataset: &Dataset, report: &mut ConversionReport) {
         ));
     }
 
-    let anns_with_unrepresentable_attrs = dataset
-        .annotations
-        .iter()
-        .filter(|ann| {
-            ann.attributes
-                .keys()
-                .any(|key| key.as_str() != "ls_rotation_deg")
-        })
-        .count();
-    if anns_with_unrepresentable_attrs > 0 {
-        report.add(ConversionIssue::warning(
-            ConversionIssueCode::DropAnnotationAttributes,
-            format!(
-                "{} annotation(s) have attributes outside Label Studio's preserved set",
-                anns_with_unrepresentable_attrs
-            ),
-        ));
-    }
+    add_annotation_attributes_drop_warnings(dataset, report);
 
     report.output = report.input.clone();
 }
@@ -1122,7 +1105,7 @@ fn add_label_studio_reader_policy(dataset: &Dataset, report: &mut ConversionRepo
     if has_rotation {
         report.add(ConversionIssue::warning(
             ConversionIssueCode::LabelStudioRotationDropped,
-            "Label Studio rotated bbox converted to axis-aligned envelope (original angle stored in annotation attribute ls_rotation_deg)".to_string(),
+            "Label Studio rotated bbox converted to axis-aligned envelope (original angle stored in IR annotation attribute ls_rotation_deg)".to_string(),
         ));
     }
 }
@@ -2924,6 +2907,17 @@ mod tests {
             .issues
             .iter()
             .any(|i| i.code == ConversionIssueCode::LabelStudioRotationDropped));
+
+        let ls_to_ls = build_conversion_report(&dataset, Format::LabelStudio, Format::LabelStudio);
+        assert!(ls_to_ls.is_lossy());
+        assert!(ls_to_ls
+            .issues
+            .iter()
+            .any(|i| i.code == ConversionIssueCode::LabelStudioRotationDropped));
+        assert!(ls_to_ls
+            .issues
+            .iter()
+            .any(|i| i.code == ConversionIssueCode::DropAnnotationAttributes));
     }
 
     #[test]

@@ -16,11 +16,11 @@
               "y": 20.0,
               "width": 30.0,
               "height": 40.0,
+              "rotation": 30.0,
               "rectanglelabels": [
                 "box"
               ]
             },
-            "rotation": 30.0,
             "original_width": 100,
             "original_height": 200
           }

@@ -100,7 +100,7 @@ These codes are designed to be stable for programmatic use.
 | `drop_images_without_annotations` | Images without annotations will not appear in output |
 | `drop_dataset_info_name` | `info.name` has no COCO equivalent |
 | `coco_attributes_may_not_be_preserved` | Some COCO-tool roundtrips may not preserve nonstandard attributes |
-| `label_studio_rotation_dropped` | Rotated Label Studio boxes are flattened to axis-aligned envelopes; angle is kept as `ls_rotation_deg` attribute |
+| `label_studio_rotation_dropped` | Rotated Label Studio boxes (`value.rotation`) are flattened to axis-aligned envelopes; original angle is kept in IR as `ls_rotation_deg` and dropped on Label Studio write |
 | `labelbox_polygon_envelope_applied` | Labelbox polygons are flattened to axis-aligned bbox envelopes |
 | `labelbox_unsupported_objects_skipped` | Labelbox non-detection objects were skipped while preserving image rows |
 | `scale_ai_geometry_envelope_applied` | Scale AI polygons or rotated boxes were flattened to axis-aligned bbox envelopes |
